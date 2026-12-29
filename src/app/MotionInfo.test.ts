@@ -39,8 +39,11 @@ describe('motion information', () => {
     expect(rows['Playback joint DOF']).toBeUndefined();
     const bvh = Object.fromEntries(buildMotionInfoRows({
       ...motion, kind: 'bvh', sourceJointCount: undefined, jointCount: 22, linearUnit: 'cm',
+      chainMeters: 1.3002428, heightMeters: 1.507355,
     }));
     expect(bvh['BVH source unit']).toBe('cm');
+    expect(bvh['Bone chain length']).toBe('1.300 m');
+    expect(bvh['Estimated height (Leo)']).toBe('1.507 m');
     expect(bvh['Animated joints']).toBe('22');
   });
 

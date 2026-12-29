@@ -11,6 +11,8 @@ export interface MotionInfo {
   sourceJointCount?: number;
   model?: string;
   linearUnit?: string;
+  chainMeters?: number | null;
+  heightMeters?: number | null;
   csvMode?: MotionCsvMode;
 }
 
@@ -48,6 +50,10 @@ export function buildMotionInfoRows(info: MotionInfo): Array<[string, string]> {
   }
   if (info.model) rows.push(['Model', info.model]);
   if (info.linearUnit) rows.push(['BVH source unit', info.linearUnit]);
+  if (info.kind === 'bvh' && info.chainMeters != null && info.heightMeters != null) {
+    rows.push(['Bone chain length', `${info.chainMeters.toFixed(3)} m`]);
+    rows.push(['Estimated height (Leo)', `${info.heightMeters.toFixed(3)} m`]);
+  }
   if (info.kind === 'csv' && info.csvMode) {
     rows.push(['CSV layout', info.csvMode === 'header' ? 'Named columns' : 'Ordered columns']);
   }

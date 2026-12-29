@@ -98,6 +98,7 @@ function disposeObjectTree(object: UrdfRobotLike): void {
     };
 
     maybeMesh.geometry?.dispose?.();
+    if (maybeMesh.isSkinnedMesh) maybeMesh.skeleton?.dispose?.();
 
     if (Array.isArray(maybeMesh.material)) {
       maybeMesh.material.forEach((material: unknown) => disposeMaterial(material));

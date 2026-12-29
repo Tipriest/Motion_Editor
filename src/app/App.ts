@@ -14,6 +14,7 @@ import {
   BvhMotionService,
   type BvhLinearUnit,
 } from '../io/motion/BvhMotionService';
+import type { BvhAvatar, BvhRenderMode } from '../io/motion/BvhAvatar';
 import { CsvMotionService } from '../io/motion/CsvMotionService';
 import { buildMotionExportFileName } from '../io/motion/ExportFileName';
 import { MimicKitMotionService } from '../io/motion/MimicKitMotionService';
@@ -1098,6 +1099,10 @@ export class AppController {
         fps: number;
         jointCount: number;
         linearUnit: BvhLinearUnit;
+        inferred: BvhLinearUnit | null;
+        heightMeters: number | null;
+        chainMeters: number | null;
+        avatar: BvhAvatar | null;
       }
     | null = null;
   private currentBvhFileMap: DroppedFileMap | null = null;
@@ -1141,7 +1146,8 @@ export class AppController {
   private motionWarnings: string[] = [];
   private motionFrameSnapshot: MotionFrameSnapshot | null = null;
   private isMotionPlaying = false;
-  private bvhLinearUnit: BvhLinearUnit = 'm';
+  private bvhLinearUnit: BvhLinearUnit = 'auto';
+  private bvhRenderMode: BvhRenderMode = 'Skin';
   private viewMode: ViewMode = 'root_lock';
   private showCenterOfMass = false;
   private centerOfMassTrail: Array<CenterOfMassPoint & { frameIndex: number }> = [];
@@ -3151,7 +3157,7 @@ export class AppController {
   private async loadBvhMotionFromDroppedFiles(
     fileMap: DroppedFileMap,
     preferredBvhPath?: string,
-    linearUnit: BvhLinearUnit = this.bvhLinearUnit,
+    linearUnit: BvhLinearUnit = 'auto',
   ): Promise<void> {
     this.setState('loading', {
       detail: 'Loading motion BVH ...',
@@ -3191,9 +3197,14 @@ export class AppController {
         fps: result.fps,
         jointCount: result.jointCount,
         linearUnit: result.linearUnit,
+        inferred: result.inferred,
+        heightMeters: result.heightMeters,
+        chainMeters: result.chainMeters,
+        avatar: result.avatar,
       };
+      result.avatar?.setMode(this.bvhRenderMode);
       this.currentBvhFileMap = fileMap;
-      this.bvhLinearUnit = result.linearUnit;
+      this.bvhLinearUnit = linearUnit;
       this.selectedModelOptionKey = BVH_PREVIEW_MODEL_KEY;
       this.currentMotionKind = 'bvh';
       this.currentMotionSourcePath = result.selectedBvhPath;
@@ -5052,13 +5063,48 @@ export class AppController {
     for (const unit of BVH_LINEAR_UNITS) {
       const option = document.createElement('option');
       option.value = unit;
-      option.textContent = unit;
+      option.textContent = unit === 'auto' ? `Auto (${this.currentBvhMotion?.inferred ?? 'm fallback'})` : unit;
       select.appendChild(option);
     }
-    select.value = this.currentBvhMotion?.linearUnit ?? this.bvhLinearUnit;
+    select.value = this.bvhLinearUnit;
     select.disabled = this.viewerState === 'loading';
     select.addEventListener('change', this.onModePropsBvhUnitChange);
 
+    control.append(label, select);
+    const height = this.currentBvhMotion?.heightMeters;
+    if (height != null) {
+      const estimate = document.createElement('span');
+      estimate.className = 'mode-props-control__label';
+      estimate.textContent = `Height: ${height.toFixed(2)} m`;
+      estimate.title = 'Leo height estimate: bone chain plus head and sole offsets';
+      control.appendChild(estimate);
+    }
+    this.modePropsList.appendChild(control);
+  }
+
+  private appendBvhRenderControl(avatar: BvhAvatar): void {
+    const control = document.createElement('label');
+    control.className = 'mode-props-control';
+    const label = document.createElement('span');
+    label.className = 'mode-props-control__label';
+    label.textContent = 'Render:';
+    const select = document.createElement('select');
+    select.className = 'mode-props-control__select';
+    select.title = avatar.source === 'Noitom'
+      ? 'Using the xGMR Noitom Stickman avatar.'
+      : 'Noitom unavailable. Drop noitom-stickman-v1.npz with the BVH to load it manually.';
+    for (const mode of ['Skin', 'Skeleton', 'Overlay'] as const) {
+      const option = document.createElement('option');
+      option.value = mode;
+      option.textContent = mode === 'Skin' ? `Skin (${avatar.source})` : mode;
+      select.appendChild(option);
+    }
+    select.value = this.bvhRenderMode;
+    select.disabled = this.viewerState === 'loading';
+    select.addEventListener('change', () => {
+      this.bvhRenderMode = select.value as BvhRenderMode;
+      avatar.setMode(this.bvhRenderMode);
+    });
     control.append(label, select);
     this.modePropsList.appendChild(control);
   }
@@ -5079,6 +5125,7 @@ export class AppController {
 
     if (this.currentMotionKind === 'bvh' && this.currentBvhMotion) {
       this.appendModePropsBvhUnitControl();
+      if (this.currentBvhMotion.avatar) this.appendBvhRenderControl(this.currentBvhMotion.avatar);
       hasEntries = true;
     }
 

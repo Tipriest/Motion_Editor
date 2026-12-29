@@ -4,37 +4,28 @@ import { BVHLoader } from 'three/examples/jsm/loaders/BVHLoader.js';
 import type { DroppedFileMap } from '../../types/viewer';
 import { getBaseName, getPathDepth, normalizePath } from '../urdf/pathResolver';
 
-export const BVH_LINEAR_UNITS = ['m', 'dm', 'cm', 'inch', 'feet'] as const;
-export type BvhLinearUnit = (typeof BVH_LINEAR_UNITS)[number];
+import { resolveBvhScale, type BvhLinearUnit } from './BvhScale';
+import { createBvhAvatar, NOITOM_FILE, type BvhAvatar } from './BvhAvatar';
+export { BVH_LINEAR_UNITS, type BvhLinearUnit } from './BvhScale';
 
 export interface BvhMotionLoadResult {
   clip: any;
   selectedBvhPath: string;
   sceneObject: any;
   playbackTarget: any;
+  avatar: BvhAvatar | null;
   frameCount: number;
   fps: number;
   jointCount: number;
-  linearUnit: BvhLinearUnit;
+  linearUnit: Exclude<BvhLinearUnit, 'auto'>;
+  inferred: Exclude<BvhLinearUnit, 'auto'> | null;
+  heightMeters: number | null;
+  chainMeters: number | null;
   unitScale: number;
   warnings: string[];
 }
 
-const BVH_UNIT_SCALE: Record<BvhLinearUnit, number> = {
-  m: 1,
-  dm: 0.1,
-  cm: 0.01,
-  inch: 0.0254,
-  feet: 0.3048,
-};
 const SKELETON_HIGHLIGHT_COLOR = '#7ef9ff';
-
-function normalizeLinearUnit(linearUnit: BvhLinearUnit): BvhLinearUnit {
-  if (BVH_LINEAR_UNITS.includes(linearUnit)) {
-    return linearUnit;
-  }
-  return 'm';
-}
 
 interface ParsedTiming {
   frameCount: number;
@@ -172,10 +163,8 @@ export class BvhMotionService {
   async loadFromDroppedFiles(
     fileMap: DroppedFileMap,
     preferredBvhPath?: string,
-    linearUnit: BvhLinearUnit = 'm',
+    linearUnit: BvhLinearUnit = 'auto',
   ): Promise<BvhMotionLoadResult> {
-    const safeLinearUnit = normalizeLinearUnit(linearUnit);
-    const unitScale = BVH_UNIT_SCALE[safeLinearUnit];
     const bvhPaths = this.getAvailableBvhPaths(fileMap);
     let selectedBvhPath: string | null = null;
 
@@ -213,6 +202,10 @@ export class BvhMotionService {
       throw new Error('Failed to parse BVH skeleton root.');
     }
 
+    const scale = resolveBvhScale(parsed.skeleton.bones, parsed.clip.tracks, linearUnit);
+    if (linearUnit === 'auto' && !scale.inferred) {
+      warnings.add('Could not infer BVH units. Using metres; select Unit manually if needed.');
+    }
     recenterRootTrackXZ(parsed.clip, rootBone.name);
 
     const clipName = buildClipName(selectedBvhPath);
@@ -238,13 +231,24 @@ export class BvhMotionService {
 
     const sceneObject = new Group();
     sceneObject.name = `${clipName}-root`;
-    sceneObject.scale.setScalar(unitScale);
-    sceneObject.userData.bvhLinearUnit = safeLinearUnit;
-    sceneObject.userData.bvhUnitScale = unitScale;
+    sceneObject.scale.setScalar(scale.unitScale);
+    sceneObject.userData.bvhLinearUnit = scale.linearUnit;
+    sceneObject.userData.bvhUnitScale = scale.unitScale;
     // Expose the animated BVH root for camera root-lock tracking.
     sceneObject.userData.rootTrackNode = rootBone;
+    // Bind before attaching to the scaled scene; BVH offsets are in source units.
+    const avatarFile = [...fileMap.values()].find(file => file.name.toLowerCase() === NOITOM_FILE);
+    const skin = scale.heightMeters
+      ? await createBvhAvatar(helper, scale.heightMeters / scale.unitScale, avatarFile, warnings)
+      : null;
     sceneObject.add(rootBone);
     sceneObject.add(helper);
+    if (skin) {
+      sceneObject.add(skin.group);
+      skin.avatar.setMode('Skin');
+    } else if (avatarFile) {
+      warnings.add('Noitom skin requires a complete humanoid BVH. Showing skeleton only.');
+    }
 
     const jointCount = countAnimatedJoints(parsed.clip);
     if (jointCount === 0) {
@@ -256,11 +260,11 @@ export class BvhMotionService {
       selectedBvhPath,
       sceneObject,
       playbackTarget: helper,
+      avatar: skin?.avatar ?? null,
       frameCount: timing.frameCount,
       fps: timing.fps,
       jointCount,
-      linearUnit: safeLinearUnit,
-      unitScale,
+      ...scale,
       warnings: [...warnings],
     };
   }
