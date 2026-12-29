@@ -5,3 +5,8 @@ node_modules/
 models/
 dist/
 assets/
+!/assets/
+/assets/*
+!/assets/avatars/
+/assets/avatars/*
+!/assets/avatars/noitom-stickman-v1.npz
