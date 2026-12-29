@@ -18,6 +18,7 @@ import {
   PerspectiveCamera,
   PlaneGeometry,
   PMREMGenerator,
+  Quaternion,
   Raycaster,
   RingGeometry,
   SRGBColorSpace,
@@ -176,6 +177,9 @@ export class SceneController {
   private readonly groundContactActiveColor: any;
   private readonly groundContactInactiveColor: any;
   private currentRobot: UrdfRobotLike | null = null;
+  private readonly characterCopies = new Set<UrdfRobotLike>();
+  private readonly neutralPosition = new Vector3();
+  private readonly neutralRotation = new Quaternion();
   private visualNodes: any[] = [];
   private collisionNodes: any[] = [];
   private modelUpAxis: '+Z' | '+Y' = '+Z';
@@ -470,6 +474,8 @@ export class SceneController {
     this.clearRobot();
     this.currentRobot = robot;
     this.modelRoot.add(robot);
+    this.neutralPosition.copy((robot as any).position);
+    this.neutralRotation.copy((robot as any).quaternion);
 
     this.applyMeshDefaults(robot);
     this.collectGeometryNodes(robot);
@@ -480,6 +486,37 @@ export class SceneController {
       this.updateGroundAndGrid(box);
     }
     this.syncViewToCurrentRobot();
+  }
+
+  addCharacterCopy(): UrdfRobotLike {
+    if (!this.currentRobot) throw new Error('Load a URDF first.');
+    this.clearJointHighlights();
+    // URDFRobot.clone rebuilds the joint dictionary, but shares mesh resources.
+    const copy = (this.currentRobot as any).clone(true);
+    this.characterCopies.add(copy);
+    this.modelRoot.add(copy);
+    return copy;
+  }
+
+  removeCharacterCopy(copy: UrdfRobotLike): void {
+    this.characterCopies.delete(copy);
+    this.modelRoot.remove(copy);
+  }
+
+  setCharacterVisible(robot: UrdfRobotLike, visible: boolean): void {
+    (robot as any).visible = visible;
+    if (robot === this.currentRobot) {
+      this.setCenterOfMassVisibility(this.showCenterOfMass);
+      this.setGroundContactVisibility(this.showGroundContacts);
+    }
+  }
+
+  resetCharacterPose(robot: UrdfRobotLike): void {
+    (robot as any).position.copy(this.neutralPosition);
+    (robot as any).quaternion.copy(this.neutralRotation);
+    for (const joint of Object.values(robot.joints ?? {})) {
+      if (joint.jointValue?.length) joint.setJointValue?.(...joint.jointValue.map(() => 0));
+    }
   }
 
   setGeometryVisibility(showVisual: boolean, showCollision: boolean): void {
@@ -493,6 +530,12 @@ export class SceneController {
     for (const node of this.collisionNodes) {
       node.visible = showCollision;
     }
+    for (const copy of this.characterCopies) {
+      copy.traverse((node: any) => {
+        if (node.isURDFVisual) node.visible = showVisual;
+        if (node.isURDFCollider) node.visible = showCollision;
+      });
+    }
 
     if (this.currentRobot) {
       const box = this.computeRobotBounds(this.currentRobot);
@@ -503,6 +546,7 @@ export class SceneController {
   }
 
   clearRobot(): void {
+    for (const copy of this.characterCopies) this.removeCharacterCopy(copy);
     this.clearCenterOfMass();
     this.clearGroundContacts();
     if (!this.currentRobot) {
@@ -523,7 +567,7 @@ export class SceneController {
 
   setCenterOfMassVisibility(visible: boolean): void {
     this.showCenterOfMass = visible;
-    this.centerOfMassRoot.visible = visible && this.hasCenterOfMass;
+    this.centerOfMassRoot.visible = visible && this.hasCenterOfMass && (this.currentRobot as any)?.visible !== false;
   }
 
   updateCenterOfMass(
@@ -536,7 +580,7 @@ export class SceneController {
       this.groundPlane.position.y + 0.004,
       point.z,
     );
-    this.centerOfMassRoot.visible = this.showCenterOfMass;
+    this.setCenterOfMassVisibility(this.showCenterOfMass);
   }
 
   setCenterOfMassTrail(
@@ -571,7 +615,7 @@ export class SceneController {
 
   setGroundContactVisibility(visible: boolean): void {
     this.showGroundContacts = visible;
-    this.groundContactMarkers.visible = visible && this.groundContactCount > 0;
+    this.groundContactMarkers.visible = visible && this.groundContactCount > 0 && (this.currentRobot as any)?.visible !== false;
   }
 
   updateGroundContacts(
@@ -595,7 +639,7 @@ export class SceneController {
     if (this.groundContactMarkers.instanceColor) {
       this.groundContactMarkers.instanceColor.needsUpdate = true;
     }
-    this.groundContactMarkers.visible = this.showGroundContacts && count > 0;
+    this.setGroundContactVisibility(this.showGroundContacts);
   }
 
   clearGroundContacts(): void {
@@ -612,6 +656,9 @@ export class SceneController {
     const box = this.computeRobotBounds(robot);
     if (!box) {
       return null;
+    }
+    for (const copy of this.characterCopies) {
+      if ((copy as any).visible) box.expandByObject(copy);
     }
 
     const center = box.getCenter(new Vector3());
