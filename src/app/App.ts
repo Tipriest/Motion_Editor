@@ -87,6 +87,7 @@ import { getStateCopy } from './state';
 import { buildMotionInfoRows, type MotionInfo } from './MotionInfo';
 import { inspectMotionData, type ImportSummary } from './ImportDiagnostics';
 import { ImportDiagnosticsPanel } from './ImportDiagnosticsPanel';
+import { CharacterGroup, frameAtTime, type CharacterMotion } from './CharacterGroup';
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -630,6 +631,8 @@ interface MotionBrowserInspection {
   status: 'loading' | 'ready' | 'error';
   format: MotionBrowserFormat;
   clip: MotionClip | null;
+  kind?: UrdfMotionKind;
+  warnings?: string[];
   compatible: boolean;
   reason: string;
 }
@@ -969,6 +972,11 @@ function mergeMotionOptions(
 export class AppController {
   private readonly appRoot: HTMLDivElement;
   private readonly sceneController: SceneController;
+  private readonly characters: CharacterGroup;
+  private readonly characterPanel = requireElement<HTMLDetailsElement>('characters');
+  private readonly characterAppend = requireElement<HTMLInputElement>('character-append');
+  private readonly characterMessage = requireElement<HTMLElement>('character-message');
+  private characterGeneration = 0;
   private readonly urdfLoadService: UrdfLoadService;
   private readonly csvMotionService: CsvMotionService;
   private readonly mimicKitMotionService: MimicKitMotionService;
@@ -989,7 +997,6 @@ export class AppController {
   private readonly bvhMotionPlayer: BvhMotionPlayer;
   private readonly smplMotionPlayer: SmplMotionPlayer;
   private readonly dropHint: HTMLParagraphElement;
-  private readonly dropOverlayDockButton: HTMLButtonElement;
   private readonly stateChip: HTMLSpanElement;
   private readonly statusTitle: HTMLElement;
   private readonly modelTitle: HTMLParagraphElement;
@@ -1020,7 +1027,6 @@ export class AppController {
   private readonly modePropsList: HTMLDivElement;
   private readonly motionControlsSection: HTMLElement;
   private readonly motionTimelineSection: HTMLElement;
-  private readonly motionTimelineResizeObserver: ResizeObserver;
   private readonly importDiagnosticsPanel: ImportDiagnosticsPanel;
   private readonly motionInfoButton: HTMLButtonElement;
   private readonly motionInfoDialog: HTMLDialogElement;
@@ -1062,18 +1068,13 @@ export class AppController {
   private readonly nextKeyframeButton: HTMLButtonElement;
   private readonly motionFrameCountInput: HTMLInputElement;
   private readonly frameInsertPositionSelect: HTMLSelectElement;
-  private readonly datasetPanel: HTMLElement;
-  private readonly datasetPanelMinimizeBtn: HTMLButtonElement;
-  private readonly statusPanel: HTMLElement;
-  private readonly statusPanelMinimizeBtn: HTMLButtonElement;
   private readonly jointPanel: HTMLElement;
+  private readonly toolRail = requireElement<HTMLElement>('tool-rail');
+  private readonly inspector = requireElement<HTMLElement>('inspector');
+  private readonly closeTools = requireElement<HTMLButtonElement>('close-tools');
+  private readonly createMotionButton = requireElement<HTMLButtonElement>('create-motion-btn');
   private readonly jointControlStack: HTMLDivElement;
-  private readonly jointPanelToggle: HTMLButtonElement;
-  private readonly jointPanelContent: HTMLDivElement;
   private readonly jointList: HTMLDivElement;
-  private isJointPanelCollapsed = false;
-  private isDatasetPanelMinimized = false;
-  private isStatusPanelMinimized = false;
   private readonly removeDropHandlers: () => void;
   private viewerState: ViewerState = 'idle';
   private titleOverride: string | null = null;
@@ -1139,7 +1140,6 @@ export class AppController {
   private currentMotionSourcePath: string | null = null;
   private motionWarnings: string[] = [];
   private motionFrameSnapshot: MotionFrameSnapshot | null = null;
-  private isDropOverlayDocked = false;
   private isMotionPlaying = false;
   private bvhLinearUnit: BvhLinearUnit = 'm';
   private viewMode: ViewMode = 'root_lock';
@@ -1189,6 +1189,37 @@ export class AppController {
   private isRepairingCollisions = false;
   private collisionAnalysisGeneration = 0;
 
+  private openTool(name: string | null): void {
+    const buttons = this.toolRail.querySelectorAll<HTMLButtonElement>('[data-tool]');
+    const selected = Array.from(buttons).find(button => button.dataset.tool === name && !button.disabled);
+    for (const button of buttons) {
+      const active = button === selected;
+      button.setAttribute('aria-expanded', String(active));
+      requireElement<HTMLElement>(button.getAttribute('aria-controls')!).hidden = !active;
+    }
+    this.inspector.hidden = !selected;
+    if (selected) requireElement<HTMLElement>('tool-title').textContent = selected.textContent.trim();
+  }
+
+  private readonly onToolClick = (event: MouseEvent): void => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-tool]');
+    if (button) this.openTool(button.ariaExpanded === 'true' ? null : button.dataset.tool!);
+  };
+
+  private readonly onCloseTools = (): void => {
+    this.toolRail.querySelector<HTMLButtonElement>('[aria-expanded="true"]')?.focus();
+    this.openTool(null);
+  };
+
+  private setEditingToolsEnabled(enabled: boolean): void {
+    for (const button of this.toolRail.querySelectorAll<HTMLButtonElement>('[data-tool="joints"], [data-tool="pose"]')) {
+      button.disabled = !enabled;
+      if (!enabled && button.ariaExpanded === 'true') this.openTool('scene');
+    }
+  }
+
+  private readonly onCreateMotion = (): void => this.showCreateMotionDialog();
+
   private readonly onWindowResize = (): void => {
     this.sceneController.resize();
   };
@@ -1202,8 +1233,14 @@ export class AppController {
     }
 
     const eventTarget = event.target as HTMLElement | null;
+    if (event.key === 'Escape' && !this.inspector.hidden &&
+        (this.inspector.contains(eventTarget) || this.toolRail.contains(eventTarget))) {
+      this.onCloseTools();
+      return;
+    }
     if (
       eventTarget?.tagName === 'INPUT' ||
+      eventTarget?.tagName === 'SELECT' ||
       eventTarget?.tagName === 'TEXTAREA' ||
       eventTarget?.isContentEditable
     ) {
@@ -1216,7 +1253,7 @@ export class AppController {
       return;
     }
 
-    if (event.key === 'Tab') {
+    if (event.key === 'Tab' && (eventTarget === document.body || eventTarget?.tagName === 'CANVAS')) {
       event.preventDefault();
       this.toggleViewMode();
       return;
@@ -1302,15 +1339,6 @@ export class AppController {
 
   private readonly onResetClick = (): void => {
     this.resetViewer();
-  };
-
-  private readonly onDropOverlayDockClick = (): void => {
-    if (this.viewerState === 'playing') {
-      return;
-    }
-
-    this.isDropOverlayDocked = !this.isDropOverlayDocked;
-    this.syncDropOverlayDockState();
   };
 
   private readonly onPresetSelectChange = (): void => {
@@ -2055,7 +2083,6 @@ export class AppController {
     this.importDiagnosticsPanel = new ImportDiagnosticsPanel();
     const canvas = requireElement<HTMLCanvasElement>('viewer-canvas');
     this.dropHint = requireElement<HTMLParagraphElement>('drop-hint');
-    this.dropOverlayDockButton = requireElement<HTMLButtonElement>('drop-overlay-dock-btn');
     this.stateChip = requireElement<HTMLSpanElement>('state-chip');
     this.statusTitle = requireElement<HTMLElement>('status-title');
     this.modelTitle = requireElement<HTMLParagraphElement>('model-title');
@@ -2141,17 +2168,12 @@ export class AppController {
     this.nextKeyframeButton = requireElement<HTMLButtonElement>('next-keyframe-btn');
     this.motionFrameCountInput = requireElement<HTMLInputElement>('motion-frame-count-input');
     this.frameInsertPositionSelect = requireElement<HTMLSelectElement>('frame-insert-position');
-    this.datasetPanel = requireElement<HTMLElement>('dataset-panel');
-    this.datasetPanelMinimizeBtn = requireElement<HTMLButtonElement>('dataset-panel-minimize');
-    this.statusPanel = requireElement<HTMLElement>('status-panel');
-    this.statusPanelMinimizeBtn = requireElement<HTMLButtonElement>('status-panel-minimize');
     this.jointPanel = requireElement<HTMLElement>('joint-panel');
     this.jointControlStack = requireElement<HTMLDivElement>('joint-control-stack');
-    this.jointPanelToggle = requireElement<HTMLButtonElement>('joint-panel-toggle');
-    this.jointPanelContent = requireElement<HTMLDivElement>('joint-panel-content');
     this.jointList = requireElement<HTMLDivElement>('joint-list');
 
     this.sceneController = new SceneController(canvas);
+    this.characters = new CharacterGroup(this.sceneController);
     this.sceneController.setModelUpAxis('+Z');
     this.sceneController.setVisualProfile('default');
     this.sceneController.setViewMode(this.viewMode);
@@ -2190,6 +2212,7 @@ export class AppController {
     this.smplMotionPlayer = new SmplMotionPlayer();
     this.motionPlayer.onFrameChanged = (snapshot) => {
       this.motionFrameSnapshot = snapshot;
+      this.characters.seek(snapshot.frameIndex / snapshot.fps);
       this.syncMotionControls();
       this.updateCenterOfMassVisualization();
       this.updateGroundContactVisualization();
@@ -2271,20 +2294,10 @@ export class AppController {
       onDragStateChange: (isDragging) => this.handleDragStateChange(isDragging),
     });
 
-    // Fit the left controls between Datasets and the timeline as either changes size.
-    this.motionTimelineResizeObserver = new ResizeObserver(() => {
-      this.appRoot.style.setProperty(
-        '--motion-timeline-height',
-        `${this.motionTimelineSection.getBoundingClientRect().height}px`,
-      );
-      this.appRoot.style.setProperty(
-        '--dataset-panel-bottom',
-        `${this.datasetPanel.offsetTop + this.datasetPanel.offsetHeight}px`,
-      );
-    });
-    this.motionTimelineResizeObserver.observe(this.motionTimelineSection);
-    this.motionTimelineResizeObserver.observe(this.datasetPanel);
-
+    this.toolRail.addEventListener('click', this.onToolClick);
+    this.closeTools.addEventListener('click', this.onCloseTools);
+    this.createMotionButton.addEventListener('click', this.onCreateMotion);
+    if (window.matchMedia('(max-width: 760px)').matches) this.openTool(null);
     window.addEventListener('resize', this.onWindowResize);
     window.addEventListener('keydown', this.onWindowKeyDown);
     this.folderInput.addEventListener('change', this.onFolderInputChange);
@@ -2292,7 +2305,6 @@ export class AppController {
     this.pickFolderButton.addEventListener('click', this.onPickFolderClick);
     this.pickFilesButton.addEventListener('click', this.onPickFilesClick);
     this.resetButton.addEventListener('click', this.onResetClick);
-    this.dropOverlayDockButton.addEventListener('click', this.onDropOverlayDockClick);
     this.presetSelect.addEventListener('change', this.onPresetSelectChange);
     this.presetLoadButton.addEventListener('click', this.onPresetLoadClick);
     this.motionBrowserButton.addEventListener('click', this.onMotionBrowserClick);
@@ -2338,9 +2350,6 @@ export class AppController {
     this.prevKeyframeButton.addEventListener('click', this.onPrevKeyframeClick);
     this.nextKeyframeButton.addEventListener('click', this.onNextKeyframeClick);
     this.motionFrameCountInput.addEventListener('change', this.onMotionFrameCountChange);
-    this.jointPanelToggle.addEventListener('click', this.onJointPanelToggleClick);
-    this.datasetPanelMinimizeBtn.addEventListener('click', this.onDatasetPanelMinimizeClick);
-    this.statusPanelMinimizeBtn.addEventListener('click', this.onStatusPanelMinimizeClick);
 
     this.syncVisibilityButtons();
     this.syncMotionControls();
@@ -2371,8 +2380,6 @@ export class AppController {
 
   resetViewer(): void {
     this.importDiagnosticsPanel.diagnostics.reset();
-    this.isDropOverlayDocked = false;
-    this.syncDropOverlayDockState();
     this.droppedFileMap = null;
     this.availableUrdfPaths = this.getMergedUrdfModelPaths();
     this.selectedUrdfPath = null;
@@ -2412,8 +2419,10 @@ export class AppController {
     this.formatSupportedCloseButton.removeEventListener('click', this.onFormatSupportedCloseClick);
     this.formatSupportedDialog.removeEventListener('click', this.onFormatSupportedBackdropClick);
     this.formatSupportedDialog.removeEventListener('change', this.onFormatSupportedCategoryChange);
-    this.motionTimelineResizeObserver.disconnect();
     this.removeDropHandlers();
+    this.toolRail.removeEventListener('click', this.onToolClick);
+    this.closeTools.removeEventListener('click', this.onCloseTools);
+    this.createMotionButton.removeEventListener('click', this.onCreateMotion);
     window.removeEventListener('resize', this.onWindowResize);
     window.removeEventListener('keydown', this.onWindowKeyDown);
     this.folderInput.removeEventListener('change', this.onFolderInputChange);
@@ -2421,7 +2430,6 @@ export class AppController {
     this.pickFolderButton.removeEventListener('click', this.onPickFolderClick);
     this.pickFilesButton.removeEventListener('click', this.onPickFilesClick);
     this.resetButton.removeEventListener('click', this.onResetClick);
-    this.dropOverlayDockButton.removeEventListener('click', this.onDropOverlayDockClick);
     this.presetSelect.removeEventListener('change', this.onPresetSelectChange);
     this.presetLoadButton.removeEventListener('click', this.onPresetLoadClick);
     this.motionBrowserButton.removeEventListener('click', this.onMotionBrowserClick);
@@ -2455,6 +2463,7 @@ export class AppController {
     );
 
     this.urdfLoadService.dispose();
+    this.characters.clear();
     this.motionPlayer.dispose();
     this.bvhMotionPlayer.dispose();
     this.smplMotionPlayer.dispose();
@@ -2475,7 +2484,7 @@ export class AppController {
     await this.handleDroppedFileMap(fileMap);
   }
 
-  private async handleDroppedFileMap(fileMap: DroppedFileMap): Promise<void> {
+  private async handleDroppedFileMap(fileMap: DroppedFileMap, allowCharacters = true): Promise<void> {
     const paths = [...fileMap.keys()];
     this.importDiagnosticsPanel.diagnostics.setSource(
       paths.slice(0, 30).join('\n') + (paths.length > 30 ? `\n… 共 ${paths.length} 个文件` : ''),
@@ -2504,6 +2513,12 @@ export class AppController {
       }
 
       await this.loadSelectedUrdf(this.selectedUrdfPath);
+      return;
+    }
+
+    if (allowCharacters && this.lastLoadResult && (paths.length > 1 || this.characterAppend.checked) &&
+        paths.every((path) => /\.(csv|pkl|npz)$/i.test(path)) &&
+        await this.loadCharacterFiles(fileMap, this.lastLoadResult)) {
       return;
     }
 
@@ -2790,6 +2805,7 @@ export class AppController {
       this.groundContactService.attachRobot(result.robot);
       this.centerOfMassTrail = [];
       this.lastLoadResult = result;
+      this.characterPanel.hidden = false;
       this.selectedUrdfPath = result.selectedUrdfPath;
       this.selectedModelOptionKey = `urdf:${result.selectedUrdfPath}`;
       this.recoverableDropHint = null;
@@ -2845,18 +2861,141 @@ export class AppController {
     }
   }
 
+  private async loadCharacterFiles(files: DroppedFileMap, loaded: LoadedRobotResult): Promise<boolean> {
+    if (files.size > 16 && !window.confirm(
+      `将同时加载 ${files.size} 个动作，可能导致浏览器卡顿。批量导出请使用 Motion Browser。继续加载？`,
+    )) return true;
+    const generation = ++this.characterGeneration;
+    const append = this.characterAppend.checked && !!this.characters.active;
+    const incoming: CharacterMotion[] = [];
+    const skipped: string[] = [];
+    const joints = new Set(loaded.motionSchema.jointNames);
+    for (const [path, file] of files) {
+      this.characterMessage.textContent = `正在读取 ${incoming.length + skipped.length + 1}/${files.size}…`;
+      const result = await this.inspectMotionBrowserAsset({ id: path, path, file, source: 'imported' });
+      if (generation !== this.characterGeneration || loaded !== this.lastLoadResult) return true;
+      if (!result.clip || !result.kind || result.clip.schema.jointNames.some(name => !joints.has(name))) {
+        skipped.push(path);
+        continue;
+      }
+      incoming.push({
+        clip: result.clip, path, kind: result.kind, warnings: result.warnings ?? [],
+        visible: true, keyframes: new Set(),
+      });
+    }
+    this.characterMessage.textContent = '';
+    // Leave non-robot bundles (e.g. SMPL model + motion) to normal drop routing.
+    if (!incoming.length) return false;
+    if (!append) this.characters.clear();
+    this.characters.items.push(...incoming);
+    const active = this.characters.active ?? incoming.reduce((a, b) =>
+      (a.clip.frameCount - 1) / a.clip.fps >= (b.clip.frameCount - 1) / b.clip.fps ? a : b);
+    this.characterMessage.textContent = skipped.length ? `已跳过不兼容文件：${skipped.join('、')}` : '';
+    this.characterPanel.open = true;
+    this.selectCharacter(active, 0, true);
+    this.sceneController.frameRobot();
+    return true;
+  }
+
+  private selectCharacter(item: CharacterMotion, seconds: number, playing: boolean): void {
+    if (!this.lastLoadResult) return;
+    if (this.characters.active) this.characters.active.keyframes = this.keyframes;
+    this.selectedMotionOptionKey = null;
+    this.applyLoadedUrdfMotion(
+      this.lastLoadResult, item.clip, item.kind, item.path, item.warnings,
+      { item, seconds, playing },
+    );
+    this.renderPresetOptions();
+  }
+
+  private removeCharacter(item: CharacterMotion): void {
+    const loaded = this.lastLoadResult;
+    if (!loaded) return;
+    const active = item === this.characters.active;
+    this.characters.remove(item);
+    if (!active) {
+      this.renderCharacters();
+    } else if (this.characters.items.length) {
+      const next = this.characters.items.find(other => other.visible) ?? this.characters.items[0];
+      this.selectCharacter(next, this.motionFrameSnapshot?.timeSeconds ?? 0, this.isMotionPlaying);
+    } else {
+      this.clearMotionPlayback();
+      this.sceneController.setCharacterVisible(loaded.robot, true);
+      this.sceneController.resetCharacterPose(loaded.robot);
+      this.motionPlayer.attachRobot(loaded.robot);
+      this.collisionAnalysisService.attachRobot(loaded.robot);
+      this.centerOfMassService.attachRobot(loaded.robot);
+      this.groundContactService.attachRobot(loaded.robot);
+      this.selectedMotionOptionKey = null;
+      this.characterPanel.hidden = false;
+      this.renderPresetOptions();
+      this.renderReadyState(loaded);
+    }
+  }
+
+  private renderCharacters(): void {
+    const list = requireElement<HTMLElement>('character-list');
+    list.replaceChildren();
+    requireElement<HTMLElement>('character-count').textContent = String(this.characters.items.length);
+    const loaded = this.lastLoadResult;
+    if (!loaded) return;
+    this.characters.items.forEach((item, index) => {
+      const row = document.createElement('div');
+      row.className = 'character-row';
+      const action = (label: string, handler: () => void) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ghost';
+        button.textContent = label;
+        button.onclick = () => {
+          if (this.viewerState === 'loading' || this.isAnalyzingCollisions || this.isRepairingCollisions) return;
+          handler();
+        };
+        row.append(button);
+        return button;
+      };
+      const select = action(`${index + 1} · ${getBaseName(item.path)}`, () => {
+        if (this.characters.active === item) return;
+        this.selectCharacter(item, this.motionFrameSnapshot?.timeSeconds ?? 0, this.isMotionPlaying);
+      });
+      select.title = `${item.path} · ${item.clip.frameCount} frames @ ${item.clip.fps} Hz`;
+      select.setAttribute('aria-pressed', String(item === this.characters.active));
+      action(item.visible ? '隐藏' : '显示', () => {
+        this.characters.toggle(item, loaded.robot);
+        this.renderCharacters();
+      });
+      action('移除', () => this.removeCharacter(item));
+      list.append(row);
+    });
+  }
+
   private applyLoadedUrdfMotion(
     loadedRobotResult: LoadedRobotResult,
     clip: MotionClip,
     motionKind: UrdfMotionKind,
     sourcePath: string,
     warnings: string[],
+    selection?: { item: CharacterMotion; seconds: number; playing: boolean },
   ): void {
-    this.keyframes.clear();
+    this.characterGeneration++;
+    if (!selection) {
+      this.characters.clear();
+      this.characterMessage.textContent = '';
+      this.characters.items.push({
+        clip, path: sourcePath, kind: motionKind, warnings, visible: true, keyframes: new Set(),
+      });
+    }
+    const item = selection?.item ?? this.characters.items[0];
+    this.motionPlayer.pause();
+    this.characters.select(item, loadedRobotResult.robot);
+    this.keyframes = item.keyframes;
     this.bvhMotionPlayer.load(null, null);
     this.motionPlayer.attachRobot(loadedRobotResult.robot);
-    const bindingReport = this.motionPlayer.loadClip(clip);
+    this.sceneController.resetCharacterPose(loadedRobotResult.robot);
     this.currentMotionClip = clip;
+    this.currentMotionKind = motionKind;
+    this.currentMotionSourcePath = sourcePath;
+    const bindingReport = this.motionPlayer.loadClip(clip);
     this.sceneController.syncGroundToCurrentRobot();
     this.updateGroundContactVisualization();
     this.centerOfMassTrail = [];
@@ -2867,8 +3006,6 @@ export class AppController {
 
     this.currentBvhMotion = null;
     this.currentBvhFileMap = null;
-    this.currentMotionKind = motionKind;
-    this.currentMotionSourcePath = sourcePath;
     this.motionWarnings = [...warnings];
     if (bindingReport.missingRequiredJoints.length > 0) {
       this.motionWarnings.push(
@@ -2881,13 +3018,9 @@ export class AppController {
       );
     }
 
-    this.motionFrameSnapshot = {
-      frameIndex: 0,
-      frameCount: clip.frameCount,
-      fps: clip.fps,
-      timeSeconds: 0,
-    };
-    this.playActiveMotion();
+    if (selection?.seconds) this.motionPlayer.seek(frameAtTime(clip, selection.seconds));
+    if (selection?.playing ?? true) this.playActiveMotion();
+    this.renderCharacters();
     this.syncMotionControls();
     this.recoverableDropHint = null;
     this.showJointPanel();
@@ -3878,7 +4011,7 @@ export class AppController {
               motionOption.selectedMotionPath,
             );
           } catch {
-            await this.handleDroppedFileMap(motionFileMap);
+            await this.handleDroppedFileMap(motionFileMap, false);
           }
         }
       } else if (motionOption.kind === 'bvh') {
@@ -4181,6 +4314,12 @@ export class AppController {
   }
 
   private clearMotionPlayback(): void {
+    this.characterGeneration++;
+    this.characters.clear();
+    this.characterAppend.checked = false;
+    this.characterMessage.textContent = '';
+    this.characterPanel.hidden = true;
+    this.renderCharacters();
     this.motionPlayer.pause();
     this.motionPlayer.loadClip(null);
     this.motionPlayer.attachRobot(null);
@@ -4427,18 +4566,8 @@ export class AppController {
     this.syncVisibilityButtons();
     this.syncMotionWarningList();
     this.syncModePropsPanel();
-    this.syncDropOverlayDockState();
-  }
-
-  private syncDropOverlayDockState(): void {
-    this.appRoot.dataset.dropOverlayDocked = this.isDropOverlayDocked ? 'true' : 'false';
-    const isCornerPosition = this.isDropOverlayDocked || this.viewerState === 'playing';
-    const label = isCornerPosition ? 'Restore panel to center' : 'Move panel to bottom left';
-    this.dropOverlayDockButton.textContent = isCornerPosition ? '□' : '−';
-    this.dropOverlayDockButton.ariaLabel = label;
-    this.dropOverlayDockButton.title = label;
-    this.dropOverlayDockButton.hidden = false;
-    this.dropOverlayDockButton.disabled = this.viewerState === 'playing';
+    this.createMotionButton.hidden = !this.lastLoadResult;
+    if (this.viewerState === 'error') this.openTool('info');
   }
 
   private renderReadyState(result: LoadedRobotResult): void {
@@ -4452,36 +4581,7 @@ export class AppController {
       dropHint: this.buildReadyDropHint(),
       warnings: this.collectModelWarnings(result.warnings),
     });
-
-    // 显示创建新动作的按钮
-    this.showCreateMotionButton();
   }
-
-  private showCreateMotionButton(): void {
-    // 检查是否已经存在创建动作的按钮
-    if (document.getElementById('create-motion-btn')) {
-      return;
-    }
-
-    // 在dataset-panel中添加创建动作的按钮
-    const datasetPanel = document.getElementById('dataset-panel');
-    if (datasetPanel) {
-      const presetPicker = datasetPanel.querySelector('.preset-picker');
-      if (presetPicker) {
-        const createButton = document.createElement('button');
-        createButton.id = 'create-motion-btn';
-        createButton.className = 'toggle-chip';
-        createButton.textContent = 'Create Motion';
-        createButton.style.width = '100%';
-        createButton.style.marginBottom = '0.5rem';
-        createButton.addEventListener('click', () => this.showCreateMotionDialog());
-        // 将按钮添加到presetPicker的开头，这样就会显示在文字描述的上面
-        presetPicker.insertBefore(createButton, presetPicker.firstChild);
-      }
-    }
-  }
-
-
 
   private showCreateMotionDialog(): void {
     // 创建对话框
@@ -5341,6 +5441,7 @@ export class AppController {
     this.syncMotionInfo();
     this.appRoot.dataset.hasMotion = hasMotion ? 'true' : 'false';
     this.motionControlsSection.hidden = !hasMotion;
+    this.exportMotionButton.disabled = !isUrdfMotionKind(this.currentMotionKind);
     this.motionTimelineSection.hidden = !hasMotion;
     this.motionPlayButton.disabled = !hasMotion;
     this.motionResetButton.disabled = !hasMotion;
@@ -5914,16 +6015,6 @@ export class AppController {
     }
 
     this.smplModelSelect.disabled = this.availableSmplModelPaths.length === 0;
-  }
-
-  private readonly onJointPanelToggleClick = (): void => {
-    this.isJointPanelCollapsed = !this.isJointPanelCollapsed;
-    this.syncJointPanelCollapsedState();
-  };
-
-  private syncJointPanelCollapsedState(): void {
-    this.jointPanel.dataset.collapsed = this.isJointPanelCollapsed ? 'true' : 'false';
-    this.jointPanelToggle.textContent = this.isJointPanelCollapsed ? '+' : '−';
   }
 
   private readonly onInsertKeyframeClick = (): void => {
@@ -6613,6 +6704,8 @@ export class AppController {
       const fileMap = await this.getMotionBrowserFileMap(asset);
       let clip: MotionClip;
       let format: MotionBrowserFormat;
+      let kind: UrdfMotionKind;
+      let warnings: string[];
       const selectedPath = [...fileMap.keys()][0];
       if (extension === '.csv') {
         const result = await this.csvMotionService.loadFromDroppedFiles(
@@ -6622,6 +6715,8 @@ export class AppController {
         );
         clip = result.clip;
         format = 'CSV';
+        kind = 'csv';
+        warnings = result.warnings;
       } else if (extension === '.pkl') {
         try {
           const result = await this.ufoTrainingPklMotionService.loadFromDroppedFiles(
@@ -6630,6 +6725,8 @@ export class AppController {
           );
           clip = result.clip;
           format = 'UFO Training PKL';
+          kind = 'ufo-training';
+          warnings = result.warnings;
         } catch {
           try {
             const result = await this.gmrMotionService.loadFromDroppedFiles(
@@ -6639,6 +6736,8 @@ export class AppController {
             );
             clip = result.clip;
             format = 'GMR PKL';
+            kind = 'gmr';
+            warnings = result.warnings;
           } catch {
             const result = await this.mimicKitMotionService.loadFromDroppedFiles(
               fileMap,
@@ -6647,6 +6746,8 @@ export class AppController {
             );
             clip = result.clip;
             format = 'MimicKit PKL';
+            kind = 'mimickit';
+            warnings = result.warnings;
           }
         }
       } else if (extension === '.npz') {
@@ -6658,6 +6759,8 @@ export class AppController {
           );
           clip = result.clip;
           format = 'UFO Reference NPZ';
+          kind = 'ufo-reference';
+          warnings = result.warnings;
         } else {
           const robotStatePaths = await this.robotStateNpzMotionService.findCompatiblePaths(
             fileMap,
@@ -6672,6 +6775,8 @@ export class AppController {
           );
           clip = result.clip;
           format = 'Robot-State NPZ';
+          kind = 'robot-state';
+          warnings = result.warnings;
         }
       } else {
         throw new Error(`Unsupported motion extension: ${extension || '(none)'}.`);
@@ -6688,6 +6793,8 @@ export class AppController {
         status: 'ready',
         format,
         clip,
+        kind,
+        warnings,
         compatible,
         reason: compatible
           ? 'Ready for UFO Training PKL.'
@@ -7994,6 +8101,7 @@ export class AppController {
     }
 
     if (targetItem) {
+      this.openTool('joints');
       // 滚动到该关节项
       (targetItem as HTMLElement).scrollIntoView({
         behavior: 'smooth',
@@ -9706,27 +9814,16 @@ export class AppController {
         this.renderJointPanel(jointNames, jointValues);
         this.jointPanel.hidden = false;
         this.jointControlStack.hidden = false;
-        this.appRoot.dataset.hasJointControls = 'true';
+        this.setEditingToolsEnabled(true);
       }
     }
   }
 
   private hideJointPanel(): void {
     this.jointControlStack.hidden = true;
-    this.appRoot.dataset.hasJointControls = 'false';
+    this.setEditingToolsEnabled(false);
     this.jointPanel.hidden = true;
     this.jointList.innerHTML = '';
   }
 
-  private readonly onDatasetPanelMinimizeClick = (): void => {
-    this.isDatasetPanelMinimized = !this.isDatasetPanelMinimized;
-    this.datasetPanel.dataset.minimized = this.isDatasetPanelMinimized ? 'true' : 'false';
-    this.datasetPanelMinimizeBtn.textContent = this.isDatasetPanelMinimized ? '+' : '_';
-  };
-
-  private readonly onStatusPanelMinimizeClick = (): void => {
-    this.isStatusPanelMinimized = !this.isStatusPanelMinimized;
-    this.statusPanel.dataset.minimized = this.isStatusPanelMinimized ? 'true' : 'false';
-    this.statusPanelMinimizeBtn.textContent = this.isStatusPanelMinimized ? '+' : '_';
-  };
 }

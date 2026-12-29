@@ -11,6 +11,7 @@ import { UrdfLoadService } from '../io/urdf/UrdfLoadService';
 import { pickle } from 'picklefriend';
 import { AppController } from './App';
 import { ImportDiagnostics } from './ImportDiagnostics';
+import { CharacterGroup } from './CharacterGroup';
 
 interface AppHarness {
   handleDrop(transfer: DataTransfer): Promise<void>;
@@ -35,6 +36,7 @@ beforeEach(() => {
   // Rendering and Three.js playback are replaced so these checks require no WebGL context.
   app = Object.create(AppController.prototype) as AppHarness;
   Object.assign(app, {
+    characterAppend: { checked: false }, characterGeneration: 0,
     importDiagnosticsPanel: { diagnostics }, viewerState: 'idle', warnings: [], motionWarnings: [],
     currentMotionClip: null, currentMotionKind: null, currentMotionSourcePath: null,
     lastLoadResult: {
@@ -65,6 +67,29 @@ function transfer(...files: File[]): DataTransfer {
 }
 
 describe('App import diagnostics integration', () => {
+  it('loads CSV and PKL as separate characters, then appends a single drop', async () => {
+    const characters = new CharacterGroup({
+      addCharacterCopy: vi.fn(), removeCharacterCopy: vi.fn(),
+      resetCharacterPose: vi.fn(), setCharacterVisible: vi.fn(),
+    });
+    const characterAppend = { checked: false };
+    Object.assign(app, {
+      characters, characterAppend, characterPanel: {}, characterMessage: {},
+      sceneController: { frameRobot: vi.fn() }, renderPresetOptions: vi.fn(),
+    });
+    const csv = new File(['1,2,3,0,0,0,1,0.25'], 'a.csv');
+    const pkl = new File([pickle.dumps({
+      fps: 50, root_pos: [[5, 6, 1]], root_rot: [[0, 0, 0, 1]], dof_pos: [[0.5]],
+    })], 'b.pkl');
+    await app.handleDrop(transfer(csv, pkl));
+    expect(characters.items.map(item => item.kind)).toEqual(['csv', 'gmr']);
+    expect(characters.items.map(item => item.clip.data[0])).toEqual([1, 5]);
+    characters.active = characters.items[0];
+    characterAppend.checked = true;
+    await app.handleDrop(transfer(new File([csv], 'c.csv')));
+    expect(characters.items.map(item => item.path)).toEqual(['a.csv', 'b.pkl', 'c.csv']);
+  });
+
   it('reports a successful CSV drop and keeps the imported snapshot when playback changes', async () => {
     await app.handleDrop(transfer(new File(['0,0,1,0,0,0,1,0.25\n'], 'walk.csv')));
     expect(diagnostics.report.status).toBe('success');
