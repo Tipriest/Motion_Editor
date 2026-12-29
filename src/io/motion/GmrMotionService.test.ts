@@ -89,6 +89,19 @@ describe('GMR field diagnostics', () => {
 });
 
 describe('GmrMotionService Tiangong3 joint layouts', () => {
+  it('uses xGMR dof_names before link_body_list for reordered 31-DOF PKL', async () => {
+    const file = new File([pickle.dumps({
+      fps: 120, root_pos: [[0, 0, 1]], root_rot: [[0, 0, 0, 1]],
+      dof_pos: [Array.from({ length: 31 }, (_, i) => i)],
+      dof_names: [...TIANGONG3_JOINT_NAMES_31].reverse(),
+      link_body_list: null,
+    })], 'xgmr.pkl');
+    const { clip } = await new GmrMotionService().loadFromDroppedFiles(
+      createFileMap(file), createSchema(TIANGONG3_JOINT_NAMES_31),
+    );
+    expect(Array.from(clip.data.slice(7))).toEqual(Array.from({ length: 31 }, (_, i) => 30 - i));
+  });
+
   it('maps an unnamed 29-DOF motion onto the 31-joint URDF and zeros the head', async () => {
     const service = new GmrMotionService();
     const result = await service.loadFromDroppedFiles(

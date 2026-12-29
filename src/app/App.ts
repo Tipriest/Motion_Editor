@@ -2583,7 +2583,7 @@ export class AppController {
       }
       try {
         this.setState('loading', {
-          detail: 'Loading root + 29-DOF robot-state NPZ ...',
+          detail: 'Loading root + 29/31-DOF robot-state NPZ ...',
         });
         const result = await this.robotStateNpzMotionService.loadFromDroppedFiles(
           fileMap,

@@ -304,6 +304,31 @@ function parseTypeCode(descr: string): string {
   return candidate;
 }
 
+// xGMR stores dof_names as fixed-width NumPy strings in both NPZ and pickle.
+export function decodeNumpyStringVector(
+  view: DataView, descr: string, shape: readonly number[], count: number,
+): string[] {
+  const type = parseTypeCode(descr);
+  const width = inferByteWidthFromDescr(descr);
+  if (shape.length !== 1 || shape[0] !== count || (type !== 'U' && type !== 'S') ||
+      view.byteLength !== count * width) {
+    throw new Error(`dof_names must be a string vector of length ${count}.`);
+  }
+  return Array.from({ length: count }, (_, index) => {
+    const start = index * width;
+    if (type === 'S') {
+      return decodeAscii(new Uint8Array(view.buffer, view.byteOffset + start, width)).replace(/\0+$/, '');
+    }
+    let name = '';
+    for (let i = start; i < start + width; i += 4) {
+      const code = view.getUint32(i, parseEndian(descr) !== '>');
+      if (!code) break;
+      name += String.fromCodePoint(code);
+    }
+    return name;
+  });
+}
+
 function readNumberAt(view: DataView, offset: number, descr: string): number {
   const endian = parseEndian(descr);
   const typeCode = parseTypeCode(descr);

@@ -2,6 +2,7 @@ import type { DroppedFileMap, MotionClip, MotionSchema } from '../../types/viewe
 import { DEFAULT_MOTION_FPS, DEFAULT_ROOT_COMPONENT_COUNT } from './MotionSchema';
 import { getBaseName, normalizePath } from '../urdf/pathResolver';
 import {
+  parsePickleDofNames,
   parsePickleNdarrayFloat64,
   parsePythonPickleBuffer,
 } from './PythonPickleIO';
@@ -186,7 +187,14 @@ async function parseGmrMotionPayload(
   }
 
   let linkBodyList: string[] = [];
-  if (parsed.link_body_list !== null && parsed.link_body_list !== undefined) {
+  if (parsed.dof_names != null) {
+    linkBodyList = Array.isArray(parsed.dof_names) || typeof parsed.dof_names === 'string'
+      ? parseStringArray(parsed.dof_names, 'dof_names')
+      : parsePickleDofNames(parsed.dof_names, dofPos.shape[1]);
+    if (!hasUniqueJointNames(linkBodyList, dofPos.shape[1])) {
+      throw new Error('GMR dof_names must contain one unique name per dof_pos column.');
+    }
+  } else if (parsed.link_body_list !== null && parsed.link_body_list !== undefined) {
     linkBodyList = parseStringArray(parsed.link_body_list, 'link_body_list');
   } else {
     warnings.push('GMR PKL has null or undefined link_body_list, using empty array.');
@@ -271,7 +279,7 @@ function resolveGmrJointMapping(
           sourceIndices: namedIndices,
           outputJointNames: [...targetNames],
           warning: reordered
-            ? 'Reordered GMR joints by link_body_list to match the active URDF.'
+            ? 'Reordered GMR joints by name to match the active URDF.'
             : null,
         };
       }

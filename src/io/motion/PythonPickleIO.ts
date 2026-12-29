@@ -1,4 +1,5 @@
 import { Parser } from 'pickleparser';
+import { decodeNumpyStringVector } from './NumpyIO';
 
 export interface ParsedPickleNdarrayFloat64 {
   shape: number[];
@@ -474,7 +475,7 @@ function toRawBytesFromPickleparser(value: unknown): Uint8Array {
   throw new Error('Unsupported pickleparser ndarray raw data payload.');
 }
 
-function parseNdarrayFromPickleparser(value: unknown, label: string): SmplTensorFloat64 {
+function readPickleArray(value: unknown, label: string) {
   if (!isRecord(value)) {
     throw new Error(`${label} is not a numpy ndarray in Python pickle.`);
   }
@@ -505,7 +506,18 @@ function parseNdarrayFromPickleparser(value: unknown, label: string): SmplTensor
   const descriptor = extractDescriptorFromPickleparserDtype(dtypeRaw);
   const rawBytes = toRawBytesFromPickleparser(dataRaw);
   const fortranOrder = Boolean(fortranRaw);
+  return { shape, descriptor, rawBytes, fortranOrder };
+}
 
+export function parsePickleDofNames(value: unknown, count: number): string[] {
+  const { shape, descriptor, rawBytes } = readPickleArray(value, 'dof_names');
+  return decodeNumpyStringVector(
+    new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength), descriptor, shape, count,
+  );
+}
+
+function parseNdarrayFromPickleparser(value: unknown, label: string): SmplTensorFloat64 {
+  const { shape, descriptor, rawBytes, fortranOrder } = readPickleArray(value, label);
   return {
     shape,
     values: decodeNdarrayValues(rawBytes, descriptor, shape, fortranOrder),

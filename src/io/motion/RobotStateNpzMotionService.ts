@@ -1,7 +1,7 @@
 import type { DroppedFileMap, MotionClip } from '../../types/viewer';
 import { DEFAULT_ROOT_COMPONENT_COUNT, DEFAULT_ROOT_JOINT_NAME } from './MotionSchema';
-import { parseNpzFile, type ParsedNpyArray } from './NumpyIO';
-import { UFO_POLICY_JOINT_NAMES } from './UfoReferenceNpzService';
+import { decodeNumpyStringVector, parseNpzFile, type ParsedNpyArray } from './NumpyIO';
+import { TIANGONG3_JOINT_NAMES_29, TIANGONG3_JOINT_NAMES_31 } from './RobotTrackingLayouts';
 
 const REQUIRED_KEYS = ['fps.npy', 'root_pos.npy', 'root_rot.npy', 'dof_pos.npy'] as const;
 
@@ -87,7 +87,21 @@ export class RobotStateNpzMotionService {
     }
     assertShape(rootPosArray, [frameCount, 3], 'root_pos');
     assertShape(rootRotArray, [frameCount, 4], 'root_rot');
-    assertShape(dofPosArray, [frameCount, UFO_POLICY_JOINT_NAMES.length], 'dof_pos');
+    const count = dofPosArray.shape[1];
+    if (count !== 29 && count !== 31) {
+      throw new Error(`dof_pos must have 29 or 31 joints, got [${dofPosArray.shape.join(', ')}].`);
+    }
+    assertShape(dofPosArray, [frameCount, count], 'dof_pos');
+    // xGMR writes MuJoCo qpos[:, 7:], not the interleaved Isaac Lab layout.
+    const jointNames = [...(count === 31 ? TIANGONG3_JOINT_NAMES_31 : TIANGONG3_JOINT_NAMES_29)];
+    let sourceIndices = jointNames.map((_, index) => index);
+    if (archive.hasFile('dof_names.npy')) {
+      const names = await archive.readNpy('dof_names.npy');
+      const source = decodeNumpyStringVector(names.dataView, names.descr, names.shape, count);
+      sourceIndices = jointNames.map(name => source.indexOf(name));
+      const missing = jointNames.filter((_, i) => sourceIndices[i] < 0);
+      if (missing.length) throw new Error(`Incompatible dof_names; missing: ${missing.join(', ')}.`);
+    }
 
     const fps = fpsArray.toNumberArray()[0];
     if (!Number.isFinite(fps) || fps <= 0) {
@@ -100,7 +114,6 @@ export class RobotStateNpzMotionService {
     assertFinite(rootRotXyzw, 'root_rot');
     assertFinite(dofPos, 'dof_pos');
 
-    const jointNames = [...UFO_POLICY_JOINT_NAMES];
     const stride = DEFAULT_ROOT_COMPONENT_COUNT + jointNames.length;
     const data = new Float32Array(frameCount * stride);
     for (let frame = 0; frame < frameCount; frame += 1) {
@@ -121,7 +134,7 @@ export class RobotStateNpzMotionService {
       data[targetBase + 6] = w / norm;
       for (let joint = 0; joint < jointNames.length; joint += 1) {
         data[targetBase + DEFAULT_ROOT_COMPONENT_COUNT + joint] =
-          dofPos[frame * jointNames.length + joint];
+          dofPos[frame * count + sourceIndices[joint]];
       }
     }
 
@@ -129,7 +142,7 @@ export class RobotStateNpzMotionService {
     return {
       selectedMotionPath,
       warnings: [
-        'Loaded complete 29-DOF robot-state NPZ using root_rot quaternion order XYZW.',
+        `Loaded complete ${count}-DOF robot-state NPZ using root_rot quaternion order XYZW.`,
       ],
       clip: {
         name: fileName,
@@ -144,6 +157,7 @@ export class RobotStateNpzMotionService {
         },
         csvMode: 'ordered',
         sourceColumnCount: stride,
+        sourceJointCount: count,
         data,
       },
     };
