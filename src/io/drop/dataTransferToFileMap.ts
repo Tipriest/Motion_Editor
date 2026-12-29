@@ -94,28 +94,21 @@ export function fileListToFileMap(files: Iterable<File>): DroppedFileMap {
 
 export async function dataTransferToFileMap(dataTransfer: DataTransfer): Promise<DroppedFileMap> {
   const fileMap: DroppedFileMap = new Map();
-  const items = Array.from(dataTransfer.items ?? []);
-
-  const hasEntryAPI = items.some((item) => {
-    const maybeItem = item as DataTransferItemWithEntry;
-    return typeof maybeItem.webkitGetAsEntry === 'function';
+  // Browsers revoke DataTransfer access after the synchronous drop handler.
+  const files = Array.from(dataTransfer.files ?? []);
+  const entries = Array.from(dataTransfer.items ?? [], (item) => {
+    const entry = (item as DataTransferItemWithEntry).webkitGetAsEntry?.();
+    return entry ?? item.getAsFile?.();
   });
-
-  if (hasEntryAPI) {
-    for (const item of items) {
-      const maybeItem = item as DataTransferItemWithEntry;
-      const entry = maybeItem.webkitGetAsEntry?.();
-      if (!entry) {
-        continue;
-      }
-
-      await collectEntry(entry, fileMap);
-    }
+  for (const entry of entries) {
+    if (!entry) continue;
+    if ('isFile' in entry) await collectEntry(entry, fileMap);
+    else storeFile(fileMap, entry, entry.webkitRelativePath || entry.name);
   }
 
   if (fileMap.size > 0) {
     return fileMap;
   }
 
-  return fileListToFileMap(Array.from(dataTransfer.files ?? []));
+  return fileListToFileMap(files);
 }
