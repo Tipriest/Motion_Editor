@@ -22,6 +22,7 @@ export interface BvhMotionLoadResult {
   heightMeters: number | null;
   chainMeters: number | null;
   unitScale: number;
+  originXZ: [number, number];
   warnings: string[];
 }
 
@@ -206,6 +207,10 @@ export class BvhMotionService {
     if (linearUnit === 'auto' && !scale.inferred) {
       warnings.add('Could not infer BVH units. Using metres; select Unit manually if needed.');
     }
+    const rootValues = parsed.clip.tracks.find((t: any) => t.name === `${rootBone.name}.position`)?.values;
+    const originXZ: [number, number] = [
+      (rootValues?.[0] ?? 0) * scale.unitScale, (rootValues?.[2] ?? 0) * scale.unitScale,
+    ];
     recenterRootTrackXZ(parsed.clip, rootBone.name);
 
     const clipName = buildClipName(selectedBvhPath);
@@ -264,6 +269,7 @@ export class BvhMotionService {
       frameCount: timing.frameCount,
       fps: timing.fps,
       jointCount,
+      originXZ,
       ...scale,
       warnings: [...warnings],
     };

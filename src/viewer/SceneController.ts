@@ -90,7 +90,7 @@ function disposeMaterial(material: unknown): void {
   disposable.dispose?.();
 }
 
-function disposeObjectTree(object: UrdfRobotLike): void {
+export function disposeObjectTree(object: Pick<UrdfRobotLike, 'traverse'>): void {
   object.traverse((child: unknown) => {
     const maybeMesh = child as any & {
       geometry?: { dispose?: () => void };
@@ -499,6 +499,15 @@ export class SceneController {
     return copy;
   }
 
+  refreshCharacterGeometry(): void {
+    if (!this.currentRobot) return;
+    this.applyMeshDefaults(this.currentRobot);
+    this.collectGeometryNodes(this.currentRobot);
+    this.setGeometryVisibility(this.showVisual, this.showCollision);
+    this.frameRobot();
+    this.syncViewToCurrentRobot();
+  }
+
   removeCharacterCopy(copy: UrdfRobotLike): void {
     this.characterCopies.delete(copy);
     this.modelRoot.remove(copy);
@@ -665,7 +674,9 @@ export class SceneController {
     const center = box.getCenter(new Vector3());
     const size = box.getSize(new Vector3());
     const maxDimension = Math.max(size.x, size.y, size.z, 0.01);
-    const distance = computeCameraDistance(maxDimension, this.camera.fov, DEFAULT_FIT_OFFSET);
+    const fitDimension = (robot as any).userData?.bvhGroup
+      ? maxDimension / Math.min(1, this.camera.aspect || 1) : maxDimension;
+    const distance = computeCameraDistance(fitDimension, this.camera.fov, DEFAULT_FIT_OFFSET);
     const horizontalAngle = (Math.PI * 3) / 4;
     const verticalAngle = Math.PI / 6;
     const cameraOffset = new Vector3(
@@ -1089,6 +1100,15 @@ export class SceneController {
   private computeRobotBounds(robot: UrdfRobotLike): any | null {
     this.modelRoot.updateMatrixWorld(true);
 
+    // Mixed BVH groups can contain both meshes and helper-only skeletons.
+    if ((robot as any).userData?.bvhGroup) {
+      const bounds = new Box3();
+      for (const child of (robot as any).children) {
+        if (child.visible) bounds.expandByObject(child, true);
+      }
+      return bounds.isEmpty() ? null : bounds;
+    }
+
     const targets = this.getFramingTargets(robot);
     const box = new Box3();
     for (const target of targets) {
@@ -1110,6 +1130,13 @@ export class SceneController {
     this.modelRoot.updateMatrixWorld(true);
 
     const robotAny = robot as any;
+    if (robotAny.userData?.bvhGroup) {
+      const roots = new Box3();
+      for (const child of robotAny.children) {
+        if (child.visible) roots.expandByPoint(child.userData.rootTrackNode.getWorldPosition(this.tempTrackTarget));
+      }
+      return roots.isEmpty() ? null : roots.getCenter(this.tempTrackTarget);
+    }
     const rootJoint = robotAny.joints?.[ROOT_TRACK_JOINT_NAME];
     if (rootJoint && typeof rootJoint.getWorldPosition === 'function') {
       rootJoint.getWorldPosition(this.tempTrackTarget);

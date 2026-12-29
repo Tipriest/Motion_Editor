@@ -71,7 +71,7 @@ import {
 } from '../motion/JointLimitAnalysisService';
 import { formatMissingObjectModelWarning } from '../motion/objectWarnings';
 import { SmplMotionPlayer } from '../motion/SmplMotionPlayer';
-import { SceneController } from '../viewer/SceneController';
+import { disposeObjectTree, SceneController } from '../viewer/SceneController';
 import {
   buildMotionBrowserTree,
   collectTreeAssetIds,
@@ -89,6 +89,7 @@ import { buildMotionInfoRows, type MotionInfo } from './MotionInfo';
 import { inspectMotionData, type ImportSummary } from './ImportDiagnostics';
 import { ImportDiagnosticsPanel } from './ImportDiagnosticsPanel';
 import { CharacterGroup, frameAtTime, type CharacterMotion } from './CharacterGroup';
+import { BvhCharacterGroup, loadBvhCharacter, type BvhCharacter } from './BvhCharacterGroup';
 
 function requireElement<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -1091,21 +1092,10 @@ export class AppController {
   private showCollision = false;
   private lastLoadResult: LoadedRobotResult | null = null;
   private currentMotionClip: MotionClip | null = null;
-  private currentBvhMotion:
-    | {
-        name: string;
-        sourcePath: string;
-        frameCount: number;
-        fps: number;
-        jointCount: number;
-        linearUnit: BvhLinearUnit;
-        inferred: BvhLinearUnit | null;
-        heightMeters: number | null;
-        chainMeters: number | null;
-        avatar: BvhAvatar | null;
-      }
-    | null = null;
-  private currentBvhFileMap: DroppedFileMap | null = null;
+  private readonly bvhCharacters = new BvhCharacterGroup();
+  private get currentBvhMotion(): BvhCharacter | null {
+    return this.bvhCharacters.active;
+  }
   private currentSmplModel:
     | {
         modelName: string;
@@ -1971,8 +1961,9 @@ export class AppController {
       return;
     }
 
-    if (this.currentMotionKind === 'bvh' && this.currentBvhFileMap) {
-      void this.reloadCurrentBvhWithUnit(nextUnit);
+    const item = this.currentBvhMotion;
+    if (this.currentMotionKind === 'bvh' && item) {
+      void this.loadBvhMotionFromDroppedFiles(item.files, item.sourcePath, nextUnit, false, item);
       return;
     }
 
@@ -2469,11 +2460,13 @@ export class AppController {
     );
 
     this.urdfLoadService.dispose();
+    this.characterGeneration++;
     this.characters.clear();
     this.motionPlayer.dispose();
     this.bvhMotionPlayer.dispose();
     this.smplMotionPlayer.dispose();
     this.sceneController.dispose();
+    this.bvhCharacters.clear();
   }
 
   private async handlePickedFiles(fileList: FileList | null): Promise<void> {
@@ -2536,7 +2529,7 @@ export class AppController {
 
     const bvhPaths = this.bvhMotionService.getAvailableBvhPaths(fileMap);
     if (bvhPaths.length > 0) {
-      await this.loadBvhMotionFromDroppedFiles(fileMap);
+      await this.loadBvhMotionFromDroppedFiles(fileMap, undefined, 'auto', allowCharacters);
       return;
     }
 
@@ -2942,10 +2935,14 @@ export class AppController {
   private renderCharacters(): void {
     const list = requireElement<HTMLElement>('character-list');
     list.replaceChildren();
-    requireElement<HTMLElement>('character-count').textContent = String(this.characters.items.length);
+    const bvh = this.bvhCharacters;
+    const items: (CharacterMotion | BvhCharacter)[] = bvh.items.length ? bvh.items : this.characters.items;
+    requireElement<HTMLElement>('character-count').textContent = String(items.length);
+    requireElement<HTMLElement>('character-hint').textContent = bvh.items.length
+      ? '多选 BVH · 按时间同步，短片停在末帧'
+      : '多选 PKL / NPZ / CSV · 原始世界坐标';
     const loaded = this.lastLoadResult;
-    if (!loaded) return;
-    this.characters.items.forEach((item, index) => {
+    items.forEach((item, index) => {
       const row = document.createElement('div');
       row.className = 'character-row';
       const action = (label: string, handler: () => void) => {
@@ -2960,17 +2957,29 @@ export class AppController {
         row.append(button);
         return button;
       };
-      const select = action(`${index + 1} · ${getBaseName(item.path)}`, () => {
-        if (this.characters.active === item) return;
-        this.selectCharacter(item, this.motionFrameSnapshot?.timeSeconds ?? 0, this.isMotionPlaying);
+      const isBvh = 'sourcePath' in item;
+      const path = isBvh ? item.sourcePath : item.path;
+      const timing = isBvh ? item : item.clip;
+      const active = item === (isBvh ? bvh.active : this.characters.active);
+      const select = action(`${index + 1} · ${getBaseName(path)}`, () => {
+        if (active) return;
+        if (isBvh) {
+          bvh.active = item;
+          this.syncBvhSelection();
+        } else this.selectCharacter(item, this.motionFrameSnapshot?.timeSeconds ?? 0, this.isMotionPlaying);
       });
-      select.title = `${item.path} · ${item.clip.frameCount} frames @ ${item.clip.fps} Hz`;
-      select.setAttribute('aria-pressed', String(item === this.characters.active));
+      select.title = `${path} · ${timing.frameCount} frames @ ${timing.fps} Hz`;
+      select.setAttribute('aria-pressed', String(active));
       action(item.visible ? '隐藏' : '显示', () => {
-        this.characters.toggle(item, loaded.robot);
+        if (isBvh) {
+          item.sceneObject.visible = item.visible = !item.visible;
+          this.sceneController.frameRobot();
+          this.sceneController.syncGroundToCurrentRobot();
+          this.sceneController.syncViewToCurrentRobot();
+        } else if (loaded) this.characters.toggle(item, loaded.robot);
         this.renderCharacters();
       });
-      action('移除', () => this.removeCharacter(item));
+      action('移除', () => isBvh ? this.removeBvhCharacter(item) : this.removeCharacter(item));
       list.append(row);
     });
   }
@@ -3010,8 +3019,6 @@ export class AppController {
       this.updateCenterOfMassVisualization();
     }
 
-    this.currentBvhMotion = null;
-    this.currentBvhFileMap = null;
     this.motionWarnings = [...warnings];
     if (bindingReport.missingRequiredJoints.length > 0) {
       this.motionWarnings.push(
@@ -3158,18 +3165,38 @@ export class AppController {
     fileMap: DroppedFileMap,
     preferredBvhPath?: string,
     linearUnit: BvhLinearUnit = 'auto',
+    allowCharacters = false,
+    replace?: BvhCharacter,
   ): Promise<void> {
-    this.setState('loading', {
-      detail: 'Loading motion BVH ...',
-    });
+    const generation = ++this.characterGeneration;
+    const keepGroup = !!replace || (allowCharacters && this.characterAppend.checked && !!this.currentBvhMotion);
+    const paths = preferredBvhPath ? [normalizePath(preferredBvhPath)] :
+      this.bvhMotionService.getAvailableBvhPaths(fileMap);
+    if (!allowCharacters) paths.splice(1);
+    const incoming: BvhCharacter[] = [];
+    const skipped: string[] = [];
+    this.setState('loading', { detail: 'Loading motion BVH ...' });
+    for (const path of paths) {
+      this.characterMessage.textContent = `正在读取 ${incoming.length + skipped.length + 1}/${paths.length}…`;
+      try {
+        incoming.push(await loadBvhCharacter(this.bvhMotionService, fileMap, path, linearUnit, this.bvhRenderMode));
+      } catch (error) {
+        skipped.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (generation !== this.characterGeneration) {
+        for (const item of incoming) disposeObjectTree(item.sceneObject);
+        return;
+      }
+    }
+    if (!incoming.length) {
+      this.characterMessage.textContent = '';
+      this.showRecoverableDropError('Motion Load Failed', skipped.join('\n') || 'No BVH file found.', 'Check BVH files.');
+      return;
+    }
 
-    try {
-      const result = await this.bvhMotionService.loadFromDroppedFiles(
-        fileMap,
-        preferredBvhPath,
-        linearUnit,
-      );
-
+    const seconds = keepGroup ? this.motionFrameSnapshot?.timeSeconds ?? 0 : 0;
+    const playing = !keepGroup || this.isMotionPlaying;
+    if (!keepGroup) {
       this.lastLoadResult = null;
       this.sceneWarning = null;
       this.droppedFileMap = null;
@@ -3186,50 +3213,47 @@ export class AppController {
       this.sceneController.setVisualProfile('default');
       this.clearMotionPlayback();
       this.clearCurrentObjState();
-      this.sceneController.setRobot(result.sceneObject as unknown as LoadedRobotResult['robot']);
-      this.sceneController.setGeometryVisibility(this.showVisual, this.showCollision);
-
-      this.currentMotionClip = null;
-      this.currentBvhMotion = {
-        name: result.clip.name,
-        sourcePath: result.selectedBvhPath,
-        frameCount: result.frameCount,
-        fps: result.fps,
-        jointCount: result.jointCount,
-        linearUnit: result.linearUnit,
-        inferred: result.inferred,
-        heightMeters: result.heightMeters,
-        chainMeters: result.chainMeters,
-        avatar: result.avatar,
-      };
-      result.avatar?.setMode(this.bvhRenderMode);
-      this.currentBvhFileMap = fileMap;
-      this.bvhLinearUnit = linearUnit;
       this.selectedModelOptionKey = BVH_PREVIEW_MODEL_KEY;
       this.currentMotionKind = 'bvh';
-      this.currentMotionSourcePath = result.selectedBvhPath;
-      this.motionWarnings = [...result.warnings];
-      this.motionFrameSnapshot = {
-        frameIndex: 0,
-        frameCount: result.frameCount,
-        fps: result.fps,
-        timeSeconds: 0,
-      };
-
-      this.bvhMotionPlayer.load(result.playbackTarget, result.clip);
-      this.sceneController.frameRobot();
-      this.sceneController.syncGroundToCurrentRobot();
-      this.playActiveMotion();
-      this.syncMotionControls();
-      this.recoverableDropHint = null;
-      this.renderBvhReadyState();
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      this.setState('error', {
-        title: 'Motion Load Failed',
-        detail: reason,
-      });
     }
+    this.bvhCharacters.add(incoming, replace);
+    this.characterMessage.textContent = skipped.length ? `已跳过：${skipped.join('、')}` : '';
+    this.characterPanel.hidden = false;
+    this.characterPanel.open = true;
+    this.recoverableDropHint = null;
+    this.bindBvhCharacters(seconds, playing, !keepGroup);
+  }
+
+  private bindBvhCharacters(seconds: number, playing: boolean, attach = false): void {
+    this.bvhMotionPlayer.loadGroup(this.bvhCharacters.items, seconds);
+    if (attach) this.sceneController.setRobot(this.bvhCharacters.root);
+    else this.sceneController.refreshCharacterGeometry();
+    if (playing) this.bvhMotionPlayer.play();
+    this.syncBvhSelection();
+  }
+
+  private syncBvhSelection(): void {
+    const item = this.currentBvhMotion;
+    if (!item) return;
+    this.currentMotionSourcePath = item.sourcePath;
+    this.motionWarnings = [...item.warnings];
+    this.bvhLinearUnit = item.unit;
+    this.bvhRenderMode = item.mode;
+    this.selectedMotionOptionKey = null;
+    this.renderUrdfList();
+    this.renderPresetOptions();
+    this.renderCharacters();
+    this.syncMotionControls();
+    this.renderBvhReadyState();
+  }
+
+  private removeBvhCharacter(item: BvhCharacter): void {
+    this.bvhCharacters.remove(item);
+    if (!this.currentBvhMotion) {
+      void this.performLoadModelOptionByKey(BVH_PREVIEW_MODEL_KEY);
+      return;
+    }
+    this.bindBvhCharacters(this.motionFrameSnapshot?.timeSeconds ?? 0, this.isMotionPlaying);
   }
 
   private async loadSmplMotionFromDroppedFiles(
@@ -3293,8 +3317,6 @@ export class AppController {
       this.bindSmplDisplayNodes(result.sceneObject);
 
       this.currentMotionClip = null;
-      this.currentBvhMotion = null;
-      this.currentBvhFileMap = null;
       this.currentSmplModel = {
         modelName: result.modelName,
         modelSourcePath: result.selectedModelPath,
@@ -3385,8 +3407,6 @@ export class AppController {
       this.bindSmplDisplayNodes(result.sceneObject);
 
       this.currentMotionClip = null;
-      this.currentBvhMotion = null;
-      this.currentBvhFileMap = null;
       this.currentSmplModel = {
         modelName: result.modelName,
         modelSourcePath: result.selectedModelPath,
@@ -4327,6 +4347,7 @@ export class AppController {
   private clearMotionPlayback(): void {
     this.characterGeneration++;
     this.characters.clear();
+    this.bvhCharacters.clear();
     this.characterAppend.checked = false;
     this.characterMessage.textContent = '';
     this.characterPanel.hidden = true;
@@ -4357,8 +4378,6 @@ export class AppController {
     this.isAnalyzingCollisions = false;
     this.collisionAnalysisProgress.hidden = true;
     this.renderCollisionMarkers();
-    this.currentBvhMotion = null;
-    this.currentBvhFileMap = null;
     this.currentSmplModel = null;
     this.currentSmplMotion = null;
     this.currentSmplFileMap = null;
@@ -4376,17 +4395,6 @@ export class AppController {
     this.syncMotionControls();
     this.syncVisibilityButtons();
     this.renderSmplModelList();
-  }
-
-  private async reloadCurrentBvhWithUnit(nextUnit: BvhLinearUnit): Promise<void> {
-    if (!this.currentBvhFileMap) {
-      this.bvhLinearUnit = nextUnit;
-      this.syncMotionControls();
-      return;
-    }
-
-    const preferredBvhPath = this.currentMotionSourcePath ?? undefined;
-    await this.loadBvhMotionFromDroppedFiles(this.currentBvhFileMap, preferredBvhPath, nextUnit);
   }
 
   private hasAnyMotion(): boolean {
@@ -5103,6 +5111,7 @@ export class AppController {
     select.disabled = this.viewerState === 'loading';
     select.addEventListener('change', () => {
       this.bvhRenderMode = select.value as BvhRenderMode;
+      if (this.currentBvhMotion) this.currentBvhMotion.mode = this.bvhRenderMode;
       avatar.setMode(this.bvhRenderMode);
     });
     control.append(label, select);
@@ -5179,7 +5188,8 @@ export class AppController {
 
     const safeFps = Math.max(0.1, Number(nextFps.toFixed(3)));
     this.currentBvhMotion.fps = safeFps;
-    this.bvhMotionPlayer.setFps(safeFps);
+    this.bvhMotionPlayer.setFps(safeFps, this.bvhCharacters.items.indexOf(this.currentBvhMotion));
+    this.renderCharacters();
     this.syncMotionControls();
     if (this.isModelActiveState()) {
       this.renderCurrentReadyState();

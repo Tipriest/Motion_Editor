@@ -166,6 +166,27 @@ describe('BvhMotionService', () => {
     expect(r.warnings.join()).toContain('Noitom skin unavailable');
   });
 
+  it('isolates identical bone names, skin modes and helper-only fallback in one group', async () => {
+    const service = new BvhMotionService();
+    const files = buildFileMap({
+      'a.bvh': humanoid(), 'b.bvh': humanoid().replace('0.0333333', '0.0666666'),
+      'c.bvh': SIMPLE_BVH,
+    });
+    const [a, b, c] = await Promise.all(service.getAvailableBvhPaths(files)
+      .map(path => service.loadFromDroppedFiles(files, path)));
+    const player = new BvhMotionPlayer();
+    player.loadGroup([a, b, c]);
+    player.seek(2);
+    const hand = (item: typeof a) => item.playbackTarget.skeleton.bones.find((bone: any) => bone.name === 'LeftArm');
+    expect(hand(a).quaternion.angleTo(hand(b).quaternion)).toBeCloseTo(Math.PI / 2);
+    a.avatar!.setMode('Skeleton');
+    expect(a.playbackTarget.visible).toBe(true);
+    expect(b.playbackTarget.visible).toBe(false);
+    expect(c.avatar).toBeNull();
+    expect(c.playbackTarget.visible).toBe(true);
+    player.dispose();
+  });
+
   const dance = new URL('../../../public/presets/LAFAN1/bvh/dance1_subject1.bvh', import.meta.url);
   it.skipIf(!existsSync(dance))('scales the bundled LAFAN1 skeleton and root exactly once', async () => {
     const [header, motion] = readFileSync(dance, 'utf8').split(/\bMOTION\b/);
