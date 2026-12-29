@@ -9,6 +9,11 @@
 - When adding new features, do not break existing functionality or workflows unless explicitly requested.
 - Prefer minimal, localized changes; add comments where helpful, but avoid redundancy.
 
+## Decisions that require user confirmation
+- Before introducing a cross-repository dependency, changing how assets are stored or distributed, or making an architectural or deployment change, explain the options and tradeoffs, recommend an approach, and wait for explicit approval. If the user already chose that approach, do not ask again.
+- Prefer a self-contained project and existing asset conventions. Using another repository as a reference does not authorize depending on its local path at build time or runtime.
+- Treat copying an asset locally, tracking it in Git, and distributing it as separate decisions. Flag unclear licensing before proceeding. For example, Vite copies `public/` into `dist/` even for Git-ignored assets, so keep local-only assets outside `public/`.
+
 ## Repository quick reference (for Codex)
 
 ### Stack and run commands
