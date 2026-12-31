@@ -89,6 +89,7 @@ import { buildMotionInfoRows, type MotionInfo } from './MotionInfo';
 import { inspectMotionData, type ImportSummary } from './ImportDiagnostics';
 import { ImportDiagnosticsPanel } from './ImportDiagnosticsPanel';
 import { CharacterGroup, frameAtTime, type CharacterMotion } from './CharacterGroup';
+import { showBvhExportDialog } from './BvhExportDialog';
 import { BvhCharacterGroup, loadBvhCharacter, type BvhCharacter } from './BvhCharacterGroup';
 
 function requireElement<T extends HTMLElement>(id: string): T {
@@ -5498,7 +5499,8 @@ export class AppController {
     this.syncMotionInfo();
     this.appRoot.dataset.hasMotion = hasMotion ? 'true' : 'false';
     this.motionControlsSection.hidden = !hasMotion;
-    this.exportMotionButton.disabled = !isUrdfMotionKind(this.currentMotionKind);
+    this.exportMotionButton.disabled = !isUrdfMotionKind(this.currentMotionKind)
+      && !(this.currentMotionKind === 'bvh' && this.currentBvhMotion);
     this.motionTimelineSection.hidden = !hasMotion;
     this.motionPlayButton.disabled = !hasMotion;
     this.motionResetButton.disabled = !hasMotion;
@@ -7429,22 +7431,13 @@ export class AppController {
   }
 
   private readonly onExportMotionClick = (): void => {
-    console.log('Export button clicked!');
-    console.log('Current motion kind:', this.currentMotionKind);
-
-    if (!isUrdfMotionKind(this.currentMotionKind)) {
-      console.log('Not a URDF motion kind');
+    if (this.currentMotionKind === 'bvh' && this.currentBvhMotion) {
+      showBvhExportDialog(this.currentBvhMotion, this.bvhCharacters.items);
       return;
     }
-
+    if (!isUrdfMotionKind(this.currentMotionKind)) return;
     const clip = this.motionPlayer.getClip();
-    console.log('Clip:', clip);
-
-    if (!clip) {
-      console.log('No clip available');
-      return;
-    }
-
+    if (!clip) return;
     this.showExportRangeDialog(clip);
   };
 

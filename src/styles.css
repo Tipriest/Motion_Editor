@@ -1790,3 +1790,49 @@ body {
   }
 
 }
+
+#bvh-export-dialog {
+  max-width: 32rem;
+}
+
+#bvh-export-dialog form,
+#bvh-export-dialog label {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+#bvh-export-dialog form {
+  gap: 1rem;
+  line-height: 1.5;
+}
+
+.bvh-export-range {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+  gap: 0.75rem;
+}
+
+#bvh-export-dialog :is(input, select) {
+  width: 100%;
+  min-width: 0;
+  padding: 0.55rem;
+  color: var(--text-main);
+  background: #0b1c28;
+  border: 1px solid #527182;
+  border-radius: 6px;
+}
+
+#bvh-export-dialog small {
+  color: #bdd0dd;
+}
+
+#bvh-export-dialog [role=alert] {
+  color: #ffb3a8;
+}
+
+#bvh-export-dialog button[type=submit] {
+  justify-self: end;
+  background: #174d35;
+  border-color: #55d692;
+}

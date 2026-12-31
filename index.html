@@ -451,6 +451,30 @@
       </div>
     </section>
 
+    <dialog id="bvh-export-dialog" class="motion-info-dialog" aria-labelledby="bvh-export-title">
+      <form>
+        <div class="motion-info-dialog__header">
+          <h2 id="bvh-export-title">导出 BVH 骨骼动作</h2>
+          <button type="button" class="toggle-chip">取消</button>
+        </div>
+        <label>导出角色
+          <select name="scope">
+            <option value="active">当前角色</option>
+            <option value="visible">全部可见角色</option>
+          </select>
+        </label>
+        <div class="bvh-export-range">
+          <label>起始帧<input name="start" type="number" min="1" required></label>
+          <label>结束帧<input name="end" type="number" min="1" required></label>
+          <label>导出 FPS<input name="fps" type="number" step="any" max="1000" placeholder="原始帧率"></label>
+        </div>
+        <div role="status"></div>
+        <small>保留源文件的世界坐标、骨骼和单位。帧范围包含首尾帧，按原始时间同步裁剪。预览中的自动排布和播放速度不会写入文件。</small>
+        <div role="alert" hidden></div>
+        <button type="submit" class="toggle-chip">导出</button>
+      </form>
+    </dialog>
+
     <dialog id="import-check-dialog" class="motion-info-dialog import-check-dialog" aria-labelledby="import-check-title">
       <div class="motion-info-dialog__header">
         <h2 id="import-check-title">数据字段检查</h2>

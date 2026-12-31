@@ -56,3 +56,36 @@ it('starts collapsed on small screens and can be closed with Escape', () => {
   panel.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   expect(panel.hidden).toBe(true);
 });
+
+it('enables BVH export and excludes hidden characters from the visible selection', async () => {
+  const controller = start() as unknown as {
+    currentMotionKind: string;
+    bvhCharacters: { active: unknown; items: unknown[] };
+    syncMotionControls(): void;
+  };
+  const button = document.querySelector<HTMLButtonElement>('#export-motion-btn')!;
+  expect(button.disabled).toBe(true);
+  const actor = (name: string, visible: boolean) => ({
+    name, sourcePath: name, files: new Map([[name, new File([name], name)]]),
+    sourceFrameTime: 0.5, frameCount: 3, fps: 2, visible, jointCount: 1, warnings: [],
+  });
+  const first = actor('first.bvh', true);
+  controller.currentMotionKind = 'bvh';
+  controller.bvhCharacters.active = first;
+  controller.bvhCharacters.items.push(first, actor('hidden.bvh', false), actor('last.bvh', true));
+  controller.syncMotionControls();
+  expect(button.disabled).toBe(false);
+  const dialog = document.querySelector<HTMLDialogElement>('#bvh-export-dialog')!;
+  dialog.showModal = vi.fn();
+  button.click();
+  expect(dialog.showModal).toHaveBeenCalled();
+  const scope = dialog.querySelector('select')!;
+  expect(scope.value).toBe('active');
+  scope.value = 'visible';
+  scope.dispatchEvent(new dom.window.Event('change'));
+  expect(dialog.querySelector('[role=status]')!.textContent).toContain('ZIP · 2 个 BVH');
+  const download = vi.spyOn(dom.window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  dialog.querySelector('form')!.requestSubmit();
+  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+  expect(download.mock.contexts[0]).toMatchObject({ download: 'bvh_characters.zip' });
+});

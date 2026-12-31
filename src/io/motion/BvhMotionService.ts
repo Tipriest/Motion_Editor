@@ -14,6 +14,7 @@ export interface BvhMotionLoadResult {
   sceneObject: any;
   playbackTarget: any;
   avatar: BvhAvatar | null;
+  sourceFrameTime: number;
   frameCount: number;
   fps: number;
   jointCount: number;
@@ -266,6 +267,7 @@ export class BvhMotionService {
       sceneObject,
       playbackTarget: helper,
       avatar: skin?.avatar ?? null,
+      sourceFrameTime: Number(/^\s*Frame\s+Time:\s*(\S+)/im.exec(bvhText)?.[1]) || 1 / timing.fps,
       frameCount: timing.frameCount,
       fps: timing.fps,
       jointCount,
