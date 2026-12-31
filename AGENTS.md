@@ -9,6 +9,12 @@
 - When adding new features, do not break existing functionality or workflows unless explicitly requested.
 - Prefer minimal, localized changes; add comments where helpful, but avoid redundancy.
 
+## Mirrored duets for robot training
+- Generate both dancers from the same original motion. Use a fixed mirror plane, a fixed world yaw and a constant world translation per dancer. Transform root positions and orientations together, mirror left/right joints with the correct axes, and preserve timing, scale and foot contacts.
+- Never move the mirror plane, vary the placement over time, compress the root path or edit individual frames to meet a spacing target. Exclude calibration frames from measurements only as requested.
+- Search fixed yaw and placement jointly. Prioritize no crossing and clearance over mean spacing. If the target cannot be reached, report the closest verified result within the search and the clearance assumption.
+- Check both retargeted motions against the matching robot collision geometry, including interpolated poses. Verify joint mapping, limits and rigid trajectory preservation. Report the model, sample coverage, mean root separation, minimum clearance or conservative bound, and any unverified checks. BVH or skin checks alone cannot establish robot clearance. Sampled reference motion checks do not certify policy tracking or hardware safety.
+
 ## Decisions that require user confirmation
 - Before introducing a cross-repository dependency, changing how assets are stored or distributed, or making an architectural or deployment change, explain the options and tradeoffs, recommend an approach, and wait for explicit approval. If the user already chose that approach, do not ask again.
 - Prefer a self-contained project and existing asset conventions. Using another repository as a reference does not authorize depending on its local path at build time or runtime.
