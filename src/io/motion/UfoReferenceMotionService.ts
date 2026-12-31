@@ -5,6 +5,7 @@ import {
   UFO_POLICY_BODY_NAMES,
   UFO_POLICY_JOINT_NAMES,
 } from './UfoReferenceNpzService';
+import { hasRobotStateFields } from './RobotStateNpzMotionService';
 import { DEX_EVT_JOINT_NAMES_29 } from './RobotTrackingLayouts';
 
 export { DEX_EVT_JOINT_NAMES_29 } from './RobotTrackingLayouts';
@@ -52,6 +53,9 @@ export class UfoReferenceMotionService {
       }
       try {
         const archive = await parseNpzFile(file);
+        // xGMR can include both layouts. Prefer its named DOFs over the fixed
+        // 29-column UFO layout, which cannot represent the two head joints.
+        if (hasRobotStateFields(archive)) continue;
         if (REQUIRED_KEYS.every((key) => archive.hasFile(key))) {
           compatible.push(path);
           if (compatible.length >= maxResults) {

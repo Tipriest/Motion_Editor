@@ -1,9 +1,13 @@
 import type { DroppedFileMap, MotionClip } from '../../types/viewer';
 import { DEFAULT_ROOT_COMPONENT_COUNT, DEFAULT_ROOT_JOINT_NAME } from './MotionSchema';
-import { decodeNumpyStringVector, parseNpzFile, type ParsedNpyArray } from './NumpyIO';
+import { decodeNumpyStringVector, parseNpzFile, type NpzArchive, type ParsedNpyArray } from './NumpyIO';
 import { TIANGONG3_JOINT_NAMES_29, TIANGONG3_JOINT_NAMES_31 } from './RobotTrackingLayouts';
 
 const REQUIRED_KEYS = ['fps.npy', 'root_pos.npy', 'root_rot.npy', 'dof_pos.npy'] as const;
+
+export function hasRobotStateFields(archive: NpzArchive): boolean {
+  return REQUIRED_KEYS.every(key => archive.hasFile(key));
+}
 
 export interface RobotStateNpzMotionLoadResult {
   clip: MotionClip;
@@ -44,7 +48,7 @@ export class RobotStateNpzMotionService {
       }
       try {
         const archive = await parseNpzFile(file);
-        if (REQUIRED_KEYS.every((key) => archive.hasFile(key))) {
+        if (hasRobotStateFields(archive)) {
           compatible.push(path);
           if (compatible.length >= maxResults) {
             break;

@@ -5,6 +5,8 @@ import { CsvMotionService } from '../io/motion/CsvMotionService';
 import { MimicKitMotionService } from '../io/motion/MimicKitMotionService';
 import { SmplMotionService } from '../io/motion/SmplMotionService';
 import { UfoReferenceMotionService } from '../io/motion/UfoReferenceMotionService';
+import { writeFloat32Npz } from '../io/motion/NpzWriter';
+import { TIANGONG3_JOINT_NAMES_31 } from '../io/motion/RobotTrackingLayouts';
 import { RobotStateNpzMotionService } from '../io/motion/RobotStateNpzMotionService';
 import { UfoTrainingPklMotionService } from '../io/motion/UfoTrainingPklMotionService';
 import { UrdfLoadService } from '../io/urdf/UrdfLoadService';
@@ -67,6 +69,40 @@ function transfer(...files: File[]): DataTransfer {
 }
 
 describe('App import diagnostics integration', () => {
+  it.each([29, 31])('prefers robot-state for a mixed %i-DOF NPZ in single and multi-character imports', async count => {
+    const jointValues = Float32Array.from({ length: count }, (_, i) => i + 1);
+    const bodyQuat = new Float32Array(39 * 4);
+    bodyQuat[0] = 1;
+    const bytes = writeFloat32Npz({
+      fps: { data: new Float32Array([50]), shape: [1] },
+      root_pos: { data: new Float32Array([1, 2, 3]), shape: [1, 3] },
+      root_rot: { data: new Float32Array([0, 0, 0, 1]), shape: [1, 4] },
+      dof_pos: { data: jointValues, shape: [1, count] },
+      joint_pos: { data: new Float32Array(count), shape: [1, count] },
+      body_pos_w: { data: new Float32Array(39 * 3), shape: [1, 39, 3] },
+      body_quat_w: { data: bodyQuat, shape: [1, 39, 4] },
+    });
+    const first = new File([new Uint8Array(bytes)], 'first.npz');
+    Object.assign(app.lastLoadResult!, {
+      robotName: 'tiangong3', motionSchema: { jointNames: TIANGONG3_JOINT_NAMES_31 },
+    });
+    await app.handleDrop(transfer(first));
+    expect(app.currentMotionKind).toBe('robot-state');
+    expect(app.currentMotionClip?.data.slice(7)).toEqual(jointValues);
+
+    const characters = new CharacterGroup({
+      addCharacterCopy: vi.fn(), removeCharacterCopy: vi.fn(),
+      resetCharacterPose: vi.fn(), setCharacterVisible: vi.fn(),
+    });
+    Object.assign(app, {
+      characters, characterPanel: {}, characterMessage: {},
+      sceneController: { frameRobot: vi.fn() }, renderPresetOptions: vi.fn(),
+    });
+    await app.handleDrop(transfer(first, new File([first], 'second.npz')));
+    expect(characters.items.map(item => item.kind)).toEqual(['robot-state', 'robot-state']);
+    for (const item of characters.items) expect(item.clip.data.slice(7)).toEqual(jointValues);
+  });
+
   it('loads CSV and PKL as separate characters, then appends a single drop', async () => {
     const characters = new CharacterGroup({
       addCharacterCopy: vi.fn(), removeCharacterCopy: vi.fn(),
